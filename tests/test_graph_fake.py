@@ -70,11 +70,18 @@ def test_direct_budget_forces_final_answer():
 
     budget = get_settings().direct_tool_rounds
     # Distinct AIMessage instances (add_messages dedupes by message id).
-    fake = FakeLLM([ai(tool=("file_io", {"action": "list", "path": "."})) for _ in range(budget + 5)])
+    # The (budget+1)-th scripted reply is the plain forced-final answer;
+    # asserting its exact text catches silent-fallback bugs (e.g. a
+    # NameError swallowed by the budget branch's except).
+    fake = FakeLLM(
+        [ai(tool=("file_io", {"action": "list", "path": "."})) for _ in range(budget)]
+        + [ai(content="forced summary")]
+        + [ai(tool=("file_io", {"action": "list", "path": "."})) for _ in range(3)]
+    )
     g = build_agent_graph(checkpointer=MemorySaver(), llm=fake, planner_llm=fake)
     res, _ = invoke_agent(g, "List files repeatedly please", thread_id="t-budget")
     assert any(t.startswith("agent:budget-forced-final") for t in res["trace"])
-    assert res["messages"][-1].content  # user always gets a reply
+    assert res["messages"][-1].content == "forced summary"
 
 
 def test_planned_path():

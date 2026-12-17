@@ -178,9 +178,10 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
                 ),
             ]
             try:
-                response = ll.invoke(clean)
+                response = llm.invoke(clean)
                 text = str(response.content or "").strip()
-            except Exception:
+            except Exception as e:
+                logger.warning("budget-final invoke failed: %s: %s", type(e).__name__, e)
                 text = ""
             if not text:
                 text = "I could not complete this: the tools kept failing or returning nothing useful within the retry budget. Please try rephrasing the task."
@@ -379,7 +380,8 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
                 ]
             )
             text = str(resp.content or "").strip()
-        except Exception:
+        except Exception as e:
+            logger.warning("finalizer invoke failed: %s: %s", type(e).__name__, e)
             text = ""
         if not text:  # deterministic fallback: never swallow results
             lines = "\n".join(f"- {p}: {r[:300]}" for p, r in past) or "- (nothing completed)"
