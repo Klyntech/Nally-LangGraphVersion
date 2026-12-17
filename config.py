@@ -90,6 +90,9 @@ class Settings(BaseSettings):
     executor_tool_rounds: int = 6
     direct_tool_rounds: int = 8
 
+    # RAG (Chroma persist dir; shared with OpenNally's default layout)
+    rag_persist_dir: str = "./rag_store"
+
     # Safety / limits
     max_file_size_mb: float = 5.0
     allowed_file_extensions: str = ".txt,.md,.py,.json,.csv,.yaml,.yml,.html,.css,.js,.ts,.tsx,.jsx,.vue,.toml,.sh"
