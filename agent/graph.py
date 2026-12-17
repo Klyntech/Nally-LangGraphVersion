@@ -159,15 +159,26 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
         rounds = int(state.get("tool_rounds") or 0)
         trace = list(state.get("trace") or [])
         if rounds >= s.direct_tool_rounds or _trailing_failures(messages) >= 2:
-            note = HumanMessage(
-                content=(
-                    "Tool budget exhausted. Answer now without calling tools: "
-                    "summarise what you found, and state clearly anything that "
-                    "failed or remains unknown."
-                )
-            )
+            # Clean tool-less context: replaying raw tool-call history to a
+            # tool-less completion makes some gateways return empty/error
+            # (measured live: 0ms empty -> hardcoded fallback).
+            tool_notes = [
+                f"- {m.content}"[:500] for m in messages if isinstance(m, ToolMessage)
+            ][-6:]
+            clean = [
+                SystemMessage(content=SYSTEM_PROMPT),
+                HumanMessage(
+                    content=(
+                        f"Original task: {last_human_text(state)}\n\n"
+                        f"Tool results so far:\n" + ("\n".join(tool_notes) or "(none)")
+                        + "\n\nTool budget exhausted. Answer now without calling "
+                        "tools: summarise what you found, and state clearly "
+                        "anything that failed or remains unknown."
+                    )
+                ),
+            ]
             try:
-                response = ll.invoke(messages + [note])
+                response = ll.invoke(clean)
                 text = str(response.content or "").strip()
             except Exception:
                 text = ""
@@ -377,7 +388,21 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
         return {"messages": [AIMessage(content=text)], "trace": trace}
 
     # ---------------------------------------------------------------- edges
-    tool_node = ToolNode(TOOLS)
+    _tool_node = ToolNode(TOOLS)
+
+    def tool_node(state: AgentState):
+        """Timed ToolNode wrapper (tool latency was invisible in traces)."""
+        t0 = time.perf_counter()
+        out = _tool_node.invoke(state)
+        update = dict(out)
+        names = []
+        for m in reversed(state.get("messages") or []):
+            if isinstance(m, AIMessage) and getattr(m, "tool_calls", None):
+                names = [c.get("name", "?") for c in m.tool_calls if isinstance(c, dict)]
+                break
+        trace = list(state.get("trace") or []) + [timed(f"tools:{','.join(names)}", t0)]
+        update["trace"] = trace
+        return update
 
     def route_after_planner(state: AgentState):
         return "executor" if state.get("planned") and state.get("plan") else "agent"
