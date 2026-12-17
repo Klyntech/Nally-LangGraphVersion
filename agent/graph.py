@@ -49,6 +49,66 @@ logger = logging.getLogger(__name__)
 TOOLS_BY_NAME = {t.name: t for t in TOOLS}
 FAILED_PREFIX = "FAILED:"
 
+_TOOL_NAMES = ", ".join(sorted(TOOLS_BY_NAME))
+# A tool *output* starting like one of these is a failure the model must not
+# be allowed to paper over (web_search live flaw: error strings caused a
+# 25-recursion spin because none of them matched the old detector).
+_FAIL_MARKERS = (
+    "tool error", "unknown tool", "request failed", "unauthorized",
+    "blocked dangerous", "http 4", "http 5", "file not found", "error:",
+)
+
+
+def _looks_failed(output: str) -> bool:
+    head = (output or "")[:300].lower()
+    return head.startswith(FAILED_PREFIX.lower()) or any(m in head for m in _FAIL_MARKERS)
+
+
+def _trailing_failures(messages) -> int:
+    """Consecutive failed tool outputs at the tail of the conversation.
+
+    Circuit breaker: two in a row (e.g. a down web service) means further
+    identical-law calls will not help — stop early and answer honestly,
+    instead of burning the whole round budget at ~70s per call.
+    """
+    n = 0
+    for m in reversed(messages):
+        if isinstance(m, ToolMessage):
+            if _looks_failed(str(m.content or "")):
+                n += 1
+                continue
+            break
+        if isinstance(m, AIMessage) and getattr(m, "tool_calls", None):
+            continue
+        break
+    return n
+
+
+def _invoke_guarded(llm_with_tools, messages):
+    """Invoke, recovering ONCE from a hallucinated-tool rejection.
+
+    Measured live: gpt-oss-120b invented `container.exec`; Groq answered
+    400 'tool call validation failed' and the whole run died. On a tool
+    rejection we tell the model which tools exist and retry once.
+    Returns (response, None) or (None, error_text) after the retry.
+    """
+    try:
+        return llm_with_tools.invoke(messages), None
+    except Exception as e:
+        if "tool" not in str(e).lower():
+            raise
+        correction = HumanMessage(
+            content=(
+                f"Your last tool call was REJECTED by the provider: {e}\n"
+                f"Call ONLY these existing tools: {_TOOL_NAMES}. "
+                "Retry correctly, or answer without tools if none fit."
+            )
+        )
+        try:
+            return llm_with_tools.invoke(list(messages) + [correction]), None
+        except Exception as e2:
+            return None, f"{type(e2).__name__}: {e2}"
+
 
 def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
     s = get_settings()
@@ -79,20 +139,56 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
             "replans": 0,
             "planned": planned,
             "finished": False,
+            "tool_rounds": 0,
             "trace": trace,
         }
 
     def agent_node(state: AgentState):
-        """Direct ReAct path for simple tasks."""
+        """Direct ReAct path for simple tasks, with a hard tool-round budget.
+
+        Live flaw killed: a failing web tool made the model retry until the
+        graph recursion limit (302s, GraphRecursionError, no answer). After
+        `direct_tool_rounds` tool rounds we force a tool-less final answer
+        summarising what the tools returned — the user always gets a reply.
+        """
         t0 = time.perf_counter()
         messages = list(state["messages"])
         if not messages or not isinstance(messages[0], SystemMessage):
             messages = [SystemMessage(content=SYSTEM_PROMPT)] + messages
-        response = llm_with_tools.invoke(messages)
+        rounds = int(state.get("tool_rounds") or 0)
+        trace = list(state.get("trace") or [])
+        if rounds >= s.direct_tool_rounds or _trailing_failures(messages) >= 2:
+            note = HumanMessage(
+                content=(
+                    "Tool budget exhausted. Answer now without calling tools: "
+                    "summarise what you found, and state clearly anything that "
+                    "failed or remains unknown."
+                )
+            )
+            try:
+                response = ll.invoke(messages + [note])
+                text = str(response.content or "").strip()
+            except Exception:
+                text = ""
+            if not text:
+                text = "I could not complete this: the tools kept failing or returning nothing useful within the retry budget. Please try rephrasing the task."
+            trace.append(timed("agent:budget-forced-final", t0))
+            return {"messages": [AIMessage(content=text)], "trace": trace}
+        response, err = _invoke_guarded(llm_with_tools, messages)
+        if response is None:
+            trace.append(timed("agent:tool-guard-failed", t0))
+            return {
+                "messages": [AIMessage(content=f"I hit a provider/tool error and could not continue: {err}")],
+                "trace": trace,
+            }
         calls = getattr(response, "tool_calls", None) or []
         names = ",".join(c.get("name", "?") for c in calls) if isinstance(calls, list) else "?"
-        trace = list(state.get("trace") or []) + [timed(f"agent:tools=[{names}]", t0)]
-        return {"messages": [response], "trace": trace}
+        trace.append(timed(f"agent:tools=[{names}]", t0))
+        return {
+            "messages": [response],
+            "trace": trace,
+            "tool_rounds": rounds + (1 if calls else 0),
+        }
 
     def executor_node(state: AgentState):
         """Execute ONE plan step in a bounded internal tool loop."""
@@ -124,8 +220,13 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
         last_tool_outputs: list[str] = []
         result_text = ""
         failed = False
+        consec_fails = 0
         for round_no in range(s.executor_tool_rounds + 1):
-            response = llm_with_tools.invoke(messages)
+            response, guard_err = _invoke_guarded(llm_with_tools, messages)
+            if response is None:
+                result_text = f"{FAILED_PREFIX} model/tool error: {guard_err}"
+                failed = True
+                break
             messages.append(response)
             calls = getattr(response, "tool_calls", None) or []
             if not calls:
@@ -134,6 +235,7 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
             if round_no == s.executor_tool_rounds:
                 result_text = str(response.content or "").strip()
                 break
+            round_failed = False
             for call in calls:
                 name = call.get("name", "?")
                 args = call.get("args") or {}
@@ -146,18 +248,23 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
                         out = str(tool.invoke(args))
                     except Exception as e:  # tool errors are data, not crashes
                         out = f"tool error: {type(e).__name__}: {e}"
-                if out.startswith(("tool error", "unknown tool", "Error", "error:")):
-                    failed = True
+                if _looks_failed(out):
+                    round_failed = True
                 last_tool_outputs.append(out)
                 messages.append(ToolMessage(content=out[:4000], tool_call_id=call.get("id") or name))
+            # Last round wins: recovering inside the step clears the flag.
+            failed = round_failed
+            consec_fails = consec_fails + 1 if round_failed else 0
+            if consec_fails >= 2:
+                # Circuit breaker: same failure twice — stop, let replanner adapt.
+                result_text = ""
+                break
         if not result_text:
             result_text = (
                 "Tools ran successfully; outputs: " + " | ".join(last_tool_outputs[-3:])
                 if last_tool_outputs and not failed
                 else FAILED_PREFIX + " step produced no result. Tool outputs: " + " | ".join(last_tool_outputs[-3:])
             )
-            if last_tool_outputs and failed:
-                failed = True
         if failed and not result_text.startswith(FAILED_PREFIX):
             result_text = FAILED_PREFIX + " " + result_text
         trace = list(state.get("trace") or []) + [

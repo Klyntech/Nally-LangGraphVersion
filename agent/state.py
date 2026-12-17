@@ -21,4 +21,5 @@ class AgentState(TypedDict, total=False):
     replans: int
     planned: bool
     finished: bool
+    tool_rounds: int  # direct-path tool rounds used this turn (budget guard)
     trace: list[str]  # per-node latency/tool trace, reset by planner

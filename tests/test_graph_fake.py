@@ -63,6 +63,20 @@ def test_direct_path():
     assert any(t.startswith("planner:direct") for t in res["trace"])
 
 
+def test_direct_budget_forces_final_answer():
+    """Regression (live web_search spin): endless tool calls must end with a
+    forced final answer at the direct_tool_rounds budget, not recursion."""
+    from config import get_settings
+
+    budget = get_settings().direct_tool_rounds
+    # Distinct AIMessage instances (add_messages dedupes by message id).
+    fake = FakeLLM([ai(tool=("file_io", {"action": "list", "path": "."})) for _ in range(budget + 5)])
+    g = build_agent_graph(checkpointer=MemorySaver(), llm=fake, planner_llm=fake)
+    res, _ = invoke_agent(g, "List files repeatedly please", thread_id="t-budget")
+    assert any(t.startswith("agent:budget-forced-final") for t in res["trace"])
+    assert res["messages"][-1].content  # user always gets a reply
+
+
 def test_planned_path():
     fake = FakeLLM([
         ai(tool=("file_io", {"action": "write", "path": "site/index.html", "content": "<h1>x</h1>"})),

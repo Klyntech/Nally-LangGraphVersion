@@ -14,54 +14,9 @@ from __future__ import annotations
 import json
 from typing import Any, Literal, Optional
 
-import httpx
 from langchain_core.tools import tool
 
-from config import get_settings
-
-CREEPY_CRAWLEY_BASE_URL = "https://nallycreepycrawley.onrender.com"
-
-_SEARCH_OUTPUT_LIMIT = 10000
-_SCRAPE_OUTPUT_LIMIT = 12000
-
-
-def _base() -> str:
-    return CREEPY_CRAWLEY_BASE_URL.rstrip("/")
-
-
-def _headers() -> dict[str, str]:
-    s = get_settings()
-    h = {
-        "Accept": "application/json",
-        "Content-Type": "application/json",
-        "User-Agent": "Nally-LangGraph/0.1",
-    }
-    # WEB_PROVIDER_API_KEY or fallback from settings if we add the field
-    key = getattr(s, "web_provider_api_key", "") or ""
-    if not key:
-        import os
-        key = os.getenv("WEB_PROVIDER_API_KEY", "")
-    if key:
-        h["Authorization"] = f"Bearer {key}"
-    return h
-
-
-def _post(path: str, body: dict[str, Any], timeout: float = 180.0) -> dict[str, Any] | str:
-    url = f"{_base()}{path}"
-    try:
-        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
-            r = client.post(url, headers=_headers(), json=body)
-            if r.status_code == 401:
-                return "Unauthorized — set WEB_PROVIDER_API_KEY correctly."
-            if r.status_code >= 400:
-                return f"HTTP {r.status_code} from {path}: {r.text[:1500]}"
-            ctype = r.headers.get("content-type", "")
-            if "application/json" in ctype:
-                return r.json()
-            return {"raw": r.text[:12000]}
-    except Exception as e:
-        return f"Request failed ({path}): {e}"
-
+from agent.tools.httpclient import creep_post
 
 def _fmt(data: Any, limit: int = 16000) -> str:
     if isinstance(data, str):
@@ -112,7 +67,7 @@ def web(
     if mode == "scrape":
         if not url:
             return "url is required for mode=scrape"
-        data = _post("/v1/scrape", {"url": url, "render": bool(render)}, timeout=120.0)
+        data = creep_post("/v1/scrape", {"url": url, "render": bool(render)}, timeout=120.0)
         if isinstance(data, str):
             return data
         title = data.get("title") or ""
@@ -144,7 +99,7 @@ def web(
     if time_range in ("day", "week", "month", "year"):
         body["time_range"] = time_range
 
-    data = _post("/v1/search", body, timeout=180.0)
+    data = creep_post("/v1/search", body, timeout=180.0)
     if isinstance(data, str):
         return data
 

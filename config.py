@@ -87,6 +87,7 @@ class Settings(BaseSettings):
     max_plan_steps: int = 8
     max_replans: int = 3
     executor_tool_rounds: int = 6
+    direct_tool_rounds: int = 8
 
     # Safety / limits
     max_file_size_mb: float = 5.0

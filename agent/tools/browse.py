@@ -12,51 +12,9 @@ from __future__ import annotations
 import json
 from typing import Any, Literal
 
-import httpx
 from langchain_core.tools import tool
 
-from config import get_settings
-
-CREEPY_CRAWLEY_BASE_URL = "https://nallycreepycrawley.onrender.com"
-_BROWSE_OUTPUT_LIMIT = 10000
-
-
-def _base() -> str:
-    return CREEPY_CRAWLEY_BASE_URL.rstrip("/")
-
-
-def _headers() -> dict[str, str]:
-    s = get_settings()
-    h = {
-        "Accept": "application/json",
-        "Content-Type": "application/json",
-        "User-Agent": "Nally-LangGraph/0.1",
-    }
-    key = getattr(s, "web_provider_api_key", "") or ""
-    if not key:
-        import os
-        key = os.getenv("WEB_PROVIDER_API_KEY", "")
-    if key:
-        h["Authorization"] = f"Bearer {key}"
-    return h
-
-
-def _post(path: str, body: dict[str, Any], timeout: float = 180.0) -> dict[str, Any] | str:
-    url = f"{_base()}{path}"
-    try:
-        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
-            r = client.post(url, headers=_headers(), json=body)
-            if r.status_code == 401:
-                return "Unauthorized — set WEB_PROVIDER_API_KEY correctly."
-            if r.status_code >= 400:
-                return f"HTTP {r.status_code} from {path}: {r.text[:1500]}"
-            ctype = r.headers.get("content-type", "")
-            if "application/json" in ctype:
-                return r.json()
-            return {"raw": r.text[:12000]}
-    except Exception as e:
-        return f"Request failed ({path}): {e}"
-
+from agent.tools.httpclient import creep_post
 
 def _fmt(data: Any, limit: int = 16000) -> str:
     if isinstance(data, str):
@@ -110,7 +68,7 @@ def browse(
             "max_depth": max(0, min(int(max_depth), 2)),
             "use_sitemap": True,
         }
-        data = _post("/v1/crawl", body, timeout=240.0)
+        data = creep_post("/v1/crawl", body, timeout=240.0)
         return _fmt(data, _BROWSE_OUTPUT_LIMIT)
 
     if mode in ("browser", "playwright", "session"):
@@ -132,7 +90,7 @@ def browse(
         body: dict[str, Any] = {"actions": actions[:12]}
         if session_id:
             body["session_id"] = session_id
-        data = _post("/v1/browse", body, timeout=240.0)
+        data = creep_post("/v1/browse", body, timeout=240.0)
         return _fmt(data, _BROWSE_OUTPUT_LIMIT)
 
     return "Unknown mode. Use: crawl | browser"

@@ -23,6 +23,9 @@ def create_chat_model(
         "base_url": base_url,
         "temperature": temperature,
         "timeout": 180.0,
+        # Free-tier gateways 429 under burst (measured live); the OpenAI
+        # client's backoff retries absorb transient TPM/modules limits.
+        "max_retries": 3,
     }
 
     if s.llm_provider in ("wekoya", "nally") and model_name.startswith("gpt-6"):
