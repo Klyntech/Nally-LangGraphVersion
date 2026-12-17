@@ -86,6 +86,7 @@ class Settings(BaseSettings):
     agent_recursion_limit: int = 25
     max_plan_steps: int = 8
     max_replans: int = 3
+    max_total_steps: int = 12
     executor_tool_rounds: int = 6
     direct_tool_rounds: int = 8
 

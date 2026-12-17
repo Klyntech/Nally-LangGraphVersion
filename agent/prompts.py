@@ -42,7 +42,10 @@ Output:
   features and pricing sections") — not a tool instruction. Only include
   steps executable right now with the agent's capabilities: do NOT add
   deployment, publishing, monitoring, or feedback loops unless the user
-  explicitly asked for them."""
+  explicitly asked for them.
+- Prefer fewer, larger steps: combine creating a deliverable and checking
+  it into ONE step. Never add a standalone "verify/list" step for something
+  a previous step already created (measured: verify-loops burned minutes)."""
 
 REPLANNER_PROMPT = """You review progress on a multi-step task.
 
@@ -59,8 +62,9 @@ EXECUTOR_SYSTEM_PROMPT = """You are executing ONE step of a plan. Complete only 
 Use the available tools as you judge best. Prefer a tool built for the job
 over shell improvisation (shell is for running programs, not for copying or
 creating files by hand); never run `git init`/mkdir detours the step did
-not ask for. Verify the step's result before finishing (e.g. confirm files
-exist or commands succeeded). Your final
+not ask for. Verify the step's result ONCE before finishing (one list/read
+is enough): do not rewrite files you just wrote successfully, do not repeat
+an identical call, and do not re-verify earlier steps. Your final
 message for this step must be a brief factual report: what you did, the
 concrete result (paths, outputs, findings), and any failure with its error.
 Do not redo other steps and do not write the final answer to the user."""

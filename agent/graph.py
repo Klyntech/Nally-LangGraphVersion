@@ -26,6 +26,7 @@ Precise reasons for the adaptations:
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from functools import lru_cache
@@ -221,6 +222,7 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
         result_text = ""
         failed = False
         consec_fails = 0
+        seen_calls: set[str] = set()  # exact-duplicate guard (verify-loop killer)
         for round_no in range(s.executor_tool_rounds + 1):
             response, guard_err = _invoke_guarded(llm_with_tools, messages)
             if response is None:
@@ -245,9 +247,15 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
                 failed = True
                 break
             round_failed = False
+            dup_name = None
             for call in calls:
                 name = call.get("name", "?")
                 args = call.get("args") or {}
+                call_key = name + "|" + json.dumps(args, sort_keys=True, default=str)
+                if call_key in seen_calls:
+                    dup_name = name
+                    break
+                seen_calls.add(call_key)
                 tools_used.append(name)
                 tool = TOOLS_BY_NAME.get(name)
                 if tool is None:
@@ -261,6 +269,16 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
                     round_failed = True
                 last_tool_outputs.append(out)
                 messages.append(ToolMessage(content=out[:4000], tool_call_id=call.get("id") or name))
+            if dup_name:
+                # Exact repeat of an earlier call in this step: the first
+                # call already produced its effect; looping further only
+                # burns latency (measured: 241s scaffold case). Stop here
+                # and report the outputs we already have.
+                result_text = str(response.content or "").strip() or (
+                    f"Step actions completed; stopped before repeating identical "
+                    f"{dup_name} call. Tool outputs: " + " | ".join(last_tool_outputs[-3:])
+                )
+                break
             # Last round wins: recovering inside the step clears the flag.
             failed = round_failed
             consec_fails = consec_fails + 1 if round_failed else 0
@@ -326,7 +344,13 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
         if decision.done or not clean_steps(decision.steps, s.max_plan_steps):
             trace.append(timed("replanner:llm->done", t0))
             return {"finished": True, "replans": replans + 1, "trace": trace}
-        new_steps = clean_steps(decision.steps, s.max_plan_steps)
+        # Cap replan growth (measured live: replanner inflated 5 steps -> 10
+        # and burned ~150s). A replan may fix/expand modestly, never balloon.
+        cap = min(s.max_plan_steps, max(3, len(remaining) + 1), max(0, s.max_total_steps - idx))
+        new_steps = clean_steps(decision.steps, s.max_plan_steps)[:cap]
+        if not new_steps:
+            trace.append(timed("replanner:llm->done(total-cap)", t0))
+            return {"finished": True, "replans": replans + 1, "trace": trace}
         new_plan = plan_steps[:idx] + new_steps
         trace.append(timed(f"replanner:llm->replan:{len(new_steps)}steps", t0))
         return {"plan": new_plan, "replans": replans + 1, "finished": False, "trace": trace}
