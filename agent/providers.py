@@ -36,5 +36,11 @@ def create_chat_model(
     return ChatOpenAI(**kwargs)
 
 
+def create_light_model():
+    """Cheap/fast model for planner + replanner structured calls."""
+    s = get_settings()
+    return create_chat_model(temperature=0.0, model_override=s.light_model())
+
+
 def get_llm():
     return create_chat_model()

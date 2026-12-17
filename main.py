@@ -1,12 +1,13 @@
 """Telegram bot entrypoint for Nally LangGraph agent."""
 
+import asyncio
 import logging
 
-from langchain_core.messages import HumanMessage
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
 from agent import get_agent
+from agent.graph import invoke_agent
 from config import get_settings, validate_config
 
 logging.basicConfig(
@@ -51,11 +52,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await context.bot.send_chat_action(chat_id=chat_id, action="typing")
 
     try:
-        config = {"configurable": {"thread_id": thread_id}}
-        result = agent.invoke(
-            {"messages": [HumanMessage(content=user_text)]},
-            config=config,
-        )
+        # The graph's LLM/tool calls are blocking; running invoke() directly
+        # in this async handler froze the whole bot for every other user.
+        result, elapsed = await asyncio.to_thread(invoke_agent, agent, user_text, thread_id)
+        logger.info("chat=%s latency=%.2fs trace=%s", chat_id, elapsed, result.get("trace"))
         final_msg = result["messages"][-1]
         reply = final_msg.content if hasattr(final_msg, "content") else str(final_msg)
 
