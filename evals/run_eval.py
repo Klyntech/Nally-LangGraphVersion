@@ -141,6 +141,9 @@ LIVE_CASES = [
         "id": "web_search",
         "prompt": "Search the web and tell me the current latest stable release version of Python.",
         "expect_first_tool": "web",
+        # Routing alone must not PASS a case where the user got no answer
+        # (e.g. the web service is down) — see budget-forced-final text.
+        "forbid_final": ["could not complete this", "kept failing", "budget exhausted", "i could not"],
     },
     {
         "id": "build_site",
@@ -214,10 +217,13 @@ def run_live(only: set[str] | None) -> dict:
                 if not p.exists() or marker not in p.read_text(errors="replace"):
                     files_ok = False
             planned_ok = (entry["planned"] is True) if case.get("expect_planned") else True
+            final_low = entry.get("final", "").lower()
+            final_ok = not any(m in final_low for m in case.get("forbid_final") or [])
             entry["routing_ok"] = routing_ok
             entry["files_ok"] = files_ok
             entry["planned_ok"] = planned_ok
-            entry["pass"] = bool(routing_ok and files_ok and planned_ok)
+            entry["final_ok"] = final_ok
+            entry["pass"] = bool(routing_ok and files_ok and planned_ok and final_ok)
         except Exception as e:
             entry["latency_s"] = round(time.perf_counter() - t0, 2)
             entry["error"] = f"{type(e).__name__}: {e}"
