@@ -20,8 +20,9 @@ def scaffold(
     Use when starting a NEW website/app and a proven starter structure fits
     (landing page, small Flask app, Python CLI): it writes all boilerplate
     files deterministically in one call — then customise them with file_io.
-    Do NOT use to edit existing files' contents (that is `file_io`), and
-    apply() refuses to overwrite anything already on disk.
+    Do NOT use to edit existing files' contents (that is `file_io`).
+    apply() never overwrites: it creates missing files, skips identical
+    ones, and refuses only when a file with different content collides.
 
     Args:
         action: "list" to see templates, "apply" to create a project
@@ -38,15 +39,32 @@ def scaffold(
             names = ", ".join(n for n, _ in list_templates())
             return f"Unknown template '{template}'. Available: {names}"
         dest = (dest or template).strip().rstrip("/\\")
-        base = safe_path(dest)
-        if base.exists() and any(base.iterdir()):
-            return f"Error: destination '{dest}' already exists and is not empty; refusing to overwrite."
-        created = []
+        # Collision = same relative file exists with DIFFERENT content.
+        # (A dest containing only .git/empty dirs — e.g. after `git init` —
+        # must not block scaffolding; measured live failure.)
+        collisions, skipped = [], []
+        plan_files = []
         for rel, content in tpl["files"].items():
             target = safe_path(f"{dest}/{rel}")
+            plan_files.append((rel, content, target))
+            if target.exists():
+                if target.read_text(encoding="utf-8", errors="replace") == content:
+                    skipped.append(f"{dest}/{rel}")
+                else:
+                    collisions.append(f"{dest}/{rel}")
+        if collisions:
+            return (
+                "Error: refusing to overwrite existing files with different content: "
+                + ", ".join(collisions)
+            )
+        created = []
+        for rel, content, target in plan_files:
+            if target.exists():
+                continue
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
             created.append(f"{dest}/{rel}")
-        return f"Scaffolded '{template}' into '{dest}':\n" + "\n".join(f"- {c}" for c in created)
+        lines = [f"- created {c}" for c in created] + [f"- identical, skipped {c}" for c in skipped]
+        return f"Scaffolded '{template}' into '{dest}':\n" + ("\n".join(lines) or "- (nothing to do)")
     except Exception as e:
         return f"scaffold error: {type(e).__name__}: {e}"

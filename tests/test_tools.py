@@ -50,4 +50,12 @@ def test_scaffold():
     assert "Scaffolded" in out
     assert (get_workspace() / "unit-landing/index.html").exists()
     again = scaffold.invoke({"action": "apply", "template": "landing", "dest": "unit-landing"})
-    assert "refusing to overwrite" in again
+    assert "identical, skipped" in again
+    # Different content at a target path -> collision refusal.
+    file_io.invoke({"action": "write", "path": "unit-landing/index.html", "content": "customised"})
+    clash = scaffold.invoke({"action": "apply", "template": "landing", "dest": "unit-landing"})
+    assert "refusing to overwrite" in clash
+    # A dest with only .git/ inside (executor ran `git init` first) must scaffold fine.
+    (get_workspace() / "git-first/.git").mkdir(parents=True, exist_ok=True)
+    ok = scaffold.invoke({"action": "apply", "template": "landing", "dest": "git-first"})
+    assert "Scaffolded" in ok and (get_workspace() / "git-first/index.html").exists()

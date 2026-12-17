@@ -56,8 +56,11 @@ with their results. Decide exactly one:
 
 EXECUTOR_SYSTEM_PROMPT = """You are executing ONE step of a plan. Complete only this step.
 
-Use the available tools as you judge best. Verify the step's result before
-finishing (e.g. confirm files exist or commands succeeded). Your final
+Use the available tools as you judge best. Prefer a tool built for the job
+over shell improvisation (shell is for running programs, not for copying or
+creating files by hand); never run `git init`/mkdir detours the step did
+not ask for. Verify the step's result before finishing (e.g. confirm files
+exist or commands succeeded). Your final
 message for this step must be a brief factual report: what you did, the
 concrete result (paths, outputs, findings), and any failure with its error.
 Do not redo other steps and do not write the final answer to the user."""

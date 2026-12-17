@@ -93,8 +93,9 @@ def run_offline() -> list[dict]:
         return ok, f"{lst[:40]}... / {out[:60]}"
 
     def scaffold_no_overwrite():
+        file_io.invoke({"action": "write", "path": "eval-landing/index.html", "content": "customised"})
         out = scaffold.invoke({"action": "apply", "template": "landing", "dest": "eval-landing"})
-        return ("refusing to overwrite" in out), out[:100]
+        return ("refusing to overwrite" in out), out[:120]
 
     for name, fn in [
         ("file_io write+read", write_read),

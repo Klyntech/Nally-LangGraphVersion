@@ -233,7 +233,16 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
                 result_text = str(response.content or "").strip()
                 break
             if round_no == s.executor_tool_rounds:
-                result_text = str(response.content or "").strip()
+                # Still calling tools at the round cap = step never converged.
+                # Mark FAILED so the replanner adapts NOW instead of blindly
+                # continuing (measured live: narrated 'progress' + no-llm
+                # continue burned 5 more steps and ~300s).
+                result_text = (
+                    f"{FAILED_PREFIX} step did not converge within "
+                    f"{s.executor_tool_rounds} tool rounds. Last tool outputs: "
+                    + " | ".join(last_tool_outputs[-3:])
+                )
+                failed = True
                 break
             round_failed = False
             for call in calls:
