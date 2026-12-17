@@ -7,6 +7,11 @@ Auth: Authorization: Bearer <WEB_PROVIDER_API_KEY>
 
   POST /v1/search  — hybrid search (SearXNG + Tavily + Exa)
   POST /v1/scrape  — extract main text from one URL
+
+Fallback: when Creepy Crawley transport-fails (connection reset / 5xx —
+measured live: TLS handshake reset by a dead Render origin), search and
+scrape degrade to Tavily (TAVILY_API_KEY) instead of returning an error
+string the model would retry-loop on.
 """
 
 from __future__ import annotations
@@ -14,9 +19,95 @@ from __future__ import annotations
 import json
 from typing import Any, Literal, Optional
 
+import httpx
 from langchain_core.tools import tool
 
 from agent.tools.httpclient import creep_post
+from config import get_settings
+
+_SEARCH_OUTPUT_LIMIT = 10000
+_SCRAPE_OUTPUT_LIMIT = 12000
+_TAVILY_SEARCH_URL = "https://api.tavily.com/search"
+_TAVILY_EXTRACT_URL = "https://api.tavily.com/extract"
+
+
+def _is_transport_failure(data: object) -> bool:
+    """True when Creepy Crawley never produced an HTTP answer (down/reset/
+    5xx) — the case a fallback provider can actually cover. Auth (401) and
+    4xx caller errors are returned as-is: Tavily would fail differently."""
+    if not isinstance(data, str):
+        return False
+    if data.startswith("Request failed"):
+        return True
+    return data.startswith("HTTP 5")
+
+
+def _tavily_key() -> str:
+    try:
+        return get_settings().tavily_api_key or ""
+    except Exception:
+        import os
+
+        return os.getenv("TAVILY_API_KEY", "")
+
+
+def _tavily_search(query: str, max_results: int, topic: str, time_range: str, extract_content: bool) -> str | None:
+    key = _tavily_key()
+    if not key:
+        return None
+    body: dict[str, Any] = {
+        "api_key": key,
+        "query": query,
+        "max_results": max(1, min(int(max_results), 20)),
+        "topic": topic if topic in ("general", "news") else "general",
+        "search_depth": "advanced",
+        "include_answer": True,
+        "include_raw_content": bool(extract_content),
+    }
+    if time_range in ("day", "week", "month", "year"):
+        body["time_range"] = time_range
+    try:
+        with httpx.Client(timeout=60.0) as client:
+            r = client.post(_TAVILY_SEARCH_URL, json=body)
+        if r.status_code >= 400:
+            return None
+        data = r.json()
+    except Exception:
+        return None
+    lines = [f"Web search (Tavily fallback): {query}"]
+    if data.get("answer"):
+        lines.append(f"\nanswer: {data['answer']}")
+    results = data.get("results") or []
+    if results:
+        lines.append("\n--- results ---")
+        for i, item in enumerate(results[:10], 1):
+            title = item.get("title") or "Untitled"
+            link = item.get("url") or ""
+            text = item.get("content") or item.get("raw_content") or ""
+            lines.append(f"{i}. {title}\n   {link}\n   {str(text)[:1500]}")
+    return "\n".join(lines)[:_SEARCH_OUTPUT_LIMIT] if len(lines) > 1 else None
+
+
+def _tavily_scrape(url: str) -> str | None:
+    key = _tavily_key()
+    if not key:
+        return None
+    try:
+        with httpx.Client(timeout=60.0) as client:
+            r = client.post(
+                _TAVILY_EXTRACT_URL,
+                json={"api_key": key, "urls": [url], "extract_depth": "advanced"},
+            )
+        if r.status_code >= 400:
+            return None
+        data = r.json()
+    except Exception:
+        return None
+    for item in data.get("results") or []:
+        raw = item.get("raw_content") or ""
+        if raw:
+            return (f"URL: {item.get('url') or url}\nmethod: tavily-extract\n\n{raw}")[:_SCRAPE_OUTPUT_LIMIT]
+    return None
 
 def _fmt(data: Any, limit: int = 16000) -> str:
     if isinstance(data, str):
@@ -69,6 +160,10 @@ def web(
             return "url is required for mode=scrape"
         data = creep_post("/v1/scrape", {"url": url, "render": bool(render)}, timeout=120.0)
         if isinstance(data, str):
+            if _is_transport_failure(data):
+                fb = _tavily_scrape(url)
+                if fb:
+                    return fb
             return data
         title = data.get("title") or ""
         content = data.get("content") or data.get("text") or ""
@@ -101,6 +196,10 @@ def web(
 
     data = creep_post("/v1/search", body, timeout=180.0)
     if isinstance(data, str):
+        if _is_transport_failure(data):
+            fb = _tavily_search(query, body["max_results"], body["topic"], time_range, extract_content)
+            if fb:
+                return fb
         return data
 
     lines: list[str] = [f"Web search: {query}"]
