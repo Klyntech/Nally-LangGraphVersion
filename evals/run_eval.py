@@ -143,7 +143,11 @@ LIVE_CASES = [
         "expect_first_tool": "web",
         # Routing alone must not PASS a case where the user got no answer
         # (e.g. the web service is down) — see budget-forced-final text.
-        "forbid_final": ["could not complete this", "kept failing", "budget exhausted", "i could not"],
+        "forbid_final": [
+            "could not complete this", "kept failing", "budget exhausted",
+            "i could not", "couldn't search", "search request failed",
+            "can't verify", "cannot verify", "no access to current",
+        ],
     },
     {
         "id": "build_site",
