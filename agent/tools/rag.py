@@ -28,7 +28,12 @@ def rag(
     top_k: int = 5,
 ) -> str:
     """
-    Search, add, list or delete entries in the knowledge base (Neon + pgvector).
+    Search, add, list or delete entries in the user's PRIVATE knowledge base.
+
+    Use when the information was previously saved/indexed for this user
+    (their notes, documents, past findings) — or when the user explicitly
+    asks to remember/save something. This is NOT the public web and NOT
+    general knowledge: for current/external facts use `web` instead.
 
     Actions:
     - query / search : retrieve relevant passages (pass the question in query_or_text)

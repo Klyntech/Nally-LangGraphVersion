@@ -1,32 +1,56 @@
-"""shell tool — run bounded shell commands for builds and checks."""
+"""shell tool — run bounded shell commands for builds and checks.
+
+Flaws killed vs the previous version:
+- Secrets leaked into the sandbox: the child env inherited every *_API_KEY /
+  *_TOKEN the process had. Stripped now (the model must never be able to
+  `echo $WEKOYA_API_KEY`).
+- Windows: commands ran under cmd.exe, where `ls`/`pwd` don't exist — the
+  model kept emitting Unix commands and failing. On win32 we run PowerShell,
+  which understands both the Unix-style aliases and native cmdlets.
+"""
 
 from __future__ import annotations
 
 import os
 import subprocess
-from pathlib import Path
 
 from langchain_core.tools import tool
 
-WORKSPACE = Path(os.getenv("WORKSPACE_DIR", "./workspace")).resolve()
-WORKSPACE.mkdir(parents=True, exist_ok=True)
+from agent.workspace import get_workspace
 
 _BLOCK = (
-    "rm -rf /", "mkfs", "dd if=", ":(){", "shutdown", "reboot",
-    "sudo ", "chmod 777 /", "> /dev/",
+    "rm -rf /", "rm -rf .", "mkfs", "dd if=", ":(){", "shutdown", "reboot",
+    "sudo ", "chmod 777 /", "> /dev/", "diskpart", "format c:",
+    "remove-item -recurse -force", "rd /s /q c:",
 )
+
+_SECRET_MARKERS = ("API_KEY", "APIKEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL")
+
+
+def _safe_env() -> dict[str, str]:
+    env = {}
+    for k, v in os.environ.items():
+        if any(m in k.upper() for m in _SECRET_MARKERS):
+            continue
+        env[k] = v
+    env["PWD"] = str(get_workspace())
+    return env
 
 
 @tool
 def shell(command: str, timeout_sec: int = 60) -> str:
     """
-    Run a shell command inside the project workspace (cwd = workspace/).
+    Run a shell command in the workspace and return its output + exit code.
 
-    Use for: npm/pip install, build, run tests, checking versions.
-    Prefer file_io for pure file read/write. Do not use for interactive programs.
+    Use when something must be *executed*: install dependencies, run a build
+    or test suite, start/check a server process briefly, inspect tool
+    versions, or generate/move files with a program.
+    Do NOT use for reading or writing file contents yourself — that is
+    `file_io` (faster, exact, and sandboxed). Long-running/interactive
+    programs are not supported; keep commands self-terminating.
 
     Args:
-        command: Shell command string
+        command: Command string, executed with the workspace as cwd
         timeout_sec: Max seconds (default 60, max 180)
     """
     cmd = (command or "").strip()
@@ -39,14 +63,18 @@ def shell(command: str, timeout_sec: int = 60) -> str:
 
     timeout_sec = max(1, min(int(timeout_sec), 180))
     try:
+        if os.name == "nt":
+            argv = ["powershell", "-NoProfile", "-Command", cmd]
+        else:
+            argv = cmd  # /bin/sh via shell=True on POSIX
         proc = subprocess.run(
-            cmd,
-            shell=True,
-            cwd=str(WORKSPACE),
+            argv,
+            shell=(os.name != "nt"),
+            cwd=str(get_workspace()),
             capture_output=True,
             text=True,
             timeout=timeout_sec,
-            env={**os.environ, "PWD": str(WORKSPACE)},
+            env=_safe_env(),
         )
         out = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
         out = out.strip() or "(no output)"

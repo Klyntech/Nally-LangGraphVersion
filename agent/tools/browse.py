@@ -78,12 +78,15 @@ def browse(
     max_depth: int = 1,
 ) -> str:
     """
-    Crawl several pages of one site, or drive a real browser (click, type, forms).
+    Read many pages of one site, or interact with a live web page.
 
-    Use mode=crawl to read multiple pages of one site: set `url`.
-    Use mode=browser only when the page needs interaction (click, type, press,
-    wait, screenshot, tabs): set `actions_json` to a JSON list and reuse the
-    same `session_id` to continue a session.
+    Use mode=crawl when the answer is spread across several pages of a site
+    you already know (docs sections, a whole blog, product listings): set `url`.
+    Use mode=browser only when a page must be *acted on*: clicking, typing
+    into forms, waiting for JS, screenshots, multiple tabs — set
+    `actions_json` and reuse `session_id` to continue the same session.
+    Do NOT use for finding unknown pages (that is `web` search) or for
+    reading a single known page's text (that is `web` mode=scrape).
 
     Args:
         url: Start URL (crawl); optional for browser if actions include goto

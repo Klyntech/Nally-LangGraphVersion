@@ -86,12 +86,15 @@ def web(
     research_mode: bool = False,
 ) -> str:
     """
-    Search the public web, or read the text of one known URL.
+    Find information on the public internet, or read one specific page.
 
-    Use mode=search for current facts, news, or finding sources: set `query`.
-    Results already include extracted page text, so usually answer from them
-    without scraping. Use mode=scrape only when you have one specific URL and
-    need its full text: set `url`.
+    Use mode=search when you don't know the exact page yet: current events,
+    prices, docs, opinions — anything not already known. Search results
+    include extracted page text, so answer from them directly.
+    Use mode=scrape only when you already have ONE specific URL and need its
+    full text (search snippets are not enough).
+    Do NOT use for multi-page reading of one site or pages needing clicks —
+    that is `browse`. Do NOT use for the user's saved private notes — `rag`.
 
     Args:
         mode: "search" or "scrape"

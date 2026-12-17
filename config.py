@@ -58,7 +58,8 @@ class Settings(BaseSettings):
     # Groq
     groq_api_key: str = ""
     groq_base_url: str = "https://api.groq.com/openai/v1"
-    groq_model: str = "openai/gpt-oss-20b"
+    groq_model: str = "openai/gpt-oss-120b"
+    groq_model_light: str = "openai/gpt-oss-20b"
 
     # Opencode Zen
     opencode_api_key: str = ""
@@ -80,6 +81,12 @@ class Settings(BaseSettings):
 
     # Optional legacy Tavily (unused when Creepy Crawley is active)
     tavily_api_key: str = ""
+
+    # Agent budgets (planner/executor graph) — bounds cost & latency
+    agent_recursion_limit: int = 25
+    max_plan_steps: int = 8
+    max_replans: int = 3
+    executor_tool_rounds: int = 6
 
     # Safety / limits
     max_file_size_mb: float = 5.0
@@ -111,6 +118,19 @@ class Settings(BaseSettings):
         if p == "opencode":
             return self.opencode_api_key
         return self.openai_api_key
+
+    def light_model(self) -> str:
+        """Fast/cheap model for planner + replanner (short structured calls).
+
+        Measured on Groq: gpt-oss-20b structured call ~0.6s vs 120b ~1.4s,
+        with equally valid plans — planning does not need the big model.
+        """
+        p = self.llm_provider
+        if p in ("wekoya", "nally"):
+            return self.wekoya_model_light
+        if p == "groq":
+            return self.groq_model_light
+        return self.active_model()
 
     def active_model(self) -> str:
         p = self.llm_provider

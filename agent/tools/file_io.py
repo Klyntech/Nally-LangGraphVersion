@@ -1,24 +1,11 @@
-"""file_io tool – read / write / list files (sandboxed)."""
+"""file_io tool – read / write / list / delete files (sandboxed)."""
 
-import os
-from pathlib import Path
 from typing import Literal, Optional
 
 from langchain_core.tools import tool
 
+from agent.workspace import safe_path
 from config import ALLOWED_FILE_EXTENSIONS, MAX_FILE_SIZE_MB
-
-# Workspace root (relative to project)
-WORKSPACE = Path(os.getenv("WORKSPACE_DIR", "./workspace")).resolve()
-WORKSPACE.mkdir(parents=True, exist_ok=True)
-
-
-def _safe_path(path: str) -> Path:
-    """Resolve path and ensure it stays inside the workspace."""
-    target = (WORKSPACE / path).resolve()
-    if not str(target).startswith(str(WORKSPACE)):
-        raise ValueError("Path escapes the allowed workspace.")
-    return target
 
 
 @tool
@@ -28,30 +15,29 @@ def file_io(
     content: Optional[str] = None,
 ) -> str:
     """
-    Perform file operations inside a sandboxed workspace.
+    Read, write, list, or delete text files in the project workspace.
 
-    Actions:
-    - read: Read a text file
-    - write: Write / overwrite a text file (provide content)
-    - list: List files and directories at the given path
-    - delete: Delete a file
+    Use when the task is about file *contents* themselves: creating or editing
+    source files (code, HTML/CSS/JS, config, docs), reading a file to inspect
+    it, listing what exists, or removing one file.
+    Do NOT use to run programs (installs, builds, tests) — that is `shell`.
+    Do NOT use for anything outside the workspace — paths are relative to it.
 
     Args:
-        action: One of "read", "write", "list", "delete"
-        path: Relative path inside the workspace (default: ".")
-        content: Content to write (required for "write")
+        action: "read" | "write" | "list" | "delete"
+        path: Relative path inside the workspace (default ".")
+        content: Full file content (required for "write"; replaces the file)
     """
     try:
-        target = _safe_path(path)
+        target = safe_path(path)
 
         if action == "list":
             if not target.exists():
                 return f"Path does not exist: {path}"
             if target.is_file():
                 return f"{path} is a file"
-            items = sorted(target.iterdir())
             lines = []
-            for item in items:
+            for item in sorted(target.iterdir()):
                 kind = "DIR " if item.is_dir() else "FILE"
                 lines.append(f"{kind}  {item.name}")
             return "\n".join(lines) or "(empty directory)"
@@ -70,6 +56,8 @@ def file_io(
             if content is None:
                 return "Error: 'content' is required for write action"
             suffix = target.suffix.lower()
+            # Extensionless files (Dockerfile, Makefile, ...) are allowed;
+            # a *present* suffix must be on the allowlist.
             if suffix and suffix not in ALLOWED_FILE_EXTENSIONS:
                 return f"Extension '{suffix}' not allowed. Allowed: {sorted(ALLOWED_FILE_EXTENSIONS)}"
             target.parent.mkdir(parents=True, exist_ok=True)
