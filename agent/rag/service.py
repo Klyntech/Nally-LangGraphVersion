@@ -1,14 +1,17 @@
 """RAGService — high-level API used by the agent tool.
 
-Adapted from OpenNally's nally/rag/service.py for LangGraph + pgvector.
+Adapted to the OpenNally-style store (add_chunks / query / delete_doc)
+plus embeddings module. Old pgvector add_texts/similarity_search calls
+were left behind after the Chroma/BM25 port and caused AttributeError.
 """
 
 from __future__ import annotations
 
 import logging
 from dataclasses import asdict, dataclass
-from typing import Any, Optional
+from typing import Any
 
+from agent.rag import embeddings as emb
 from agent.rag import store as rag_store
 from agent.rag.chunking import chunk_text
 from agent.rag.config import RAGSettings
@@ -33,7 +36,6 @@ class RAGService:
     def __init__(self, settings: RAGSettings):
         self.settings = settings
 
-    # ---- ingest ----
     def ingest_text(
         self,
         text: str,
@@ -48,39 +50,38 @@ class RAGService:
         )
         if not chunks:
             return 0
-
-        metadatas = [
-            {
-                "doc_id": doc_id,
-                "source": source or doc_id,
-                "type": doc_type,
-                "chunk": i,
-            }
-            for i in range(len(chunks))
-        ]
-        ids = [f"{doc_id}::chunk_{i}" for i in range(len(chunks))]
-        try:
-            rag_store.delete_by_doc_id(doc_id)
-        except Exception:
-            pass
-        rag_store.add_texts(texts=chunks, metadatas=metadatas, ids=ids)
+        vectors = emb.embed(chunks)
+        if not vectors or len(vectors) != len(chunks):
+            raise RuntimeError(
+                f"embedding failed: got {0 if not vectors else len(vectors)} vectors for {len(chunks)} chunks"
+            )
+        rag_store.add_chunks(
+            doc_id=doc_id,
+            texts=chunks,
+            embeddings=vectors,
+            source=source or doc_id,
+            doc_type=doc_type,
+        )
         return len(chunks)
 
-    # ---- query ----
     def search(self, query: str, top_k: int | None = None) -> list[RAGResult]:
         k = top_k or self.settings.top_k
-        docs = rag_store.similarity_search(query, k=k)
+        qvec = emb.embed_query(query)
+        if not qvec:
+            return []
+        hits = rag_store.query(qvec, top_k=k)
         out: list[RAGResult] = []
-        for i, doc in enumerate(docs):
-            meta = doc.metadata or {}
+        for i, (cid, text, meta, dist) in enumerate(hits):
+            # distance -> score: lower distance is better; map to ~[0,1]
+            score = 1.0 / (1.0 + float(dist)) if dist is not None else (1.0 - i * 0.05)
             out.append(
                 RAGResult(
-                    id=str(meta.get("doc_id", f"hit-{i}")),
-                    text=doc.page_content,
-                    source=str(meta.get("source", "")),
-                    doc_type=str(meta.get("type", "")),
-                    score=1.0 - (i * 0.05),  # simple rank-based score
-                    chunk=int(meta.get("chunk", -1)),
+                    id=str((meta or {}).get("doc_id", cid)),
+                    text=text or "",
+                    source=str((meta or {}).get("source", "")),
+                    doc_type=str((meta or {}).get("type", "")),
+                    score=float(score),
+                    chunk=int((meta or {}).get("chunk", -1)),
                 )
             )
         return out
@@ -98,12 +99,9 @@ class RAGService:
             lines.append("")
         return "\n".join(lines)
 
-    # ---- manage ----
     def delete(self, doc_id: str) -> str:
-        rag_store.delete_by_doc_id(doc_id)
+        rag_store.delete_doc(doc_id)
         return f"Deleted {doc_id}"
 
     def list_docs(self) -> dict[str, Any]:
-        # Lightweight: we don't keep a separate meta table yet.
-        # Future: add a documents table in Neon.
-        return {"note": "list_docs is best-effort in this version; use query to search."}
+        return rag_store.list_docs()

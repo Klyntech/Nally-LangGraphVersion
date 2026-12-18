@@ -244,7 +244,30 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
             messages.append(response)
             calls = getattr(response, "tool_calls", None) or []
             if not calls:
-                result_text = str(response.content or "").strip()
+                raw = response.content
+                if isinstance(raw, list):
+                    # Wekoya sometimes returns structured content blocks
+                    texts = []
+                    for part in raw:
+                        if isinstance(part, dict) and part.get("type") == "text":
+                            texts.append(str(part.get("text") or ""))
+                        elif isinstance(part, str):
+                            texts.append(part)
+                    result_text = "\n".join(t for t in texts if t).strip()
+                else:
+                    result_text = str(raw or "").strip()
+                # Content that is only function-call dumps is not a useful step report
+                if (
+                    not result_text
+                    or result_text.startswith("[{")
+                    or "'type': 'function_call'" in result_text
+                    or '"type": "function_call"' in result_text
+                ):
+                    if last_tool_outputs:
+                        result_text = "Tool outputs: " + " | ".join(last_tool_outputs[-5:])
+                    else:
+                        result_text = FAILED_PREFIX + " model returned no usable step report"
+                        failed = True
                 break
             if round_no == s.executor_tool_rounds:
                 # Still calling tools at the round cap = step never converged.
@@ -286,7 +309,23 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
                 # call already produced its effect; looping further only
                 # burns latency (measured: 241s scaffold case). Stop here
                 # and report the outputs we already have.
-                result_text = str(response.content or "").strip() or (
+                raw = response.content
+                if isinstance(raw, list):
+                    texts = [
+                        str(part.get("text") or "")
+                        for part in raw
+                        if isinstance(part, dict) and part.get("type") == "text"
+                    ]
+                    result_text = "\n".join(t for t in texts if t).strip()
+                else:
+                    result_text = str(raw or "").strip()
+                if (
+                    not result_text
+                    or result_text.startswith("[{")
+                    or "'type': 'function_call'" in result_text
+                ):
+                    result_text = ""
+                result_text = result_text or (
                     f"Step actions completed; stopped before repeating identical "
                     f"{dup_name} call. Tool outputs: " + " | ".join(last_tool_outputs[-3:])
                 )
