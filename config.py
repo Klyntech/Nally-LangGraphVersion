@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     wekoya_model_hard: str = "mimo-v2.6-pro"
     wekoya_model_fallback: str = "glm-5.3-flash"
 
+    # Wekoya decision models (Jev) — plan routing, not chat
+    decision_model: str = "jev-latest"  # cheap: jev-latest | jev-preview
+
     # OpenAI
     openai_api_key: str = ""
     openai_base_url: str = "https://api.openai.com/v1"

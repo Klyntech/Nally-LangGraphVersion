@@ -38,6 +38,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from psycopg_pool import ConnectionPool
 
+from agent.decisions import needs_plan as jev_needs_plan
 from agent.planning import Plan, Replan, clean_steps, last_human_text, structured_invoke, timed
 from agent.prompts import EXECUTOR_SYSTEM_PROMPT, FINALIZER_PROMPT, PLANNER_PROMPT, REPLANNER_PROMPT, SYSTEM_PROMPT
 from agent.providers import create_chat_model, create_light_model
@@ -122,17 +123,42 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
 
     # ---------------------------------------------------------------- nodes
     def planner_node(state: AgentState):
+        """Route with Jev (decision model), then optionally draft steps with light LLM.
+
+        Why Jev: regex / keyword gates miss typos and paraphrases ("buld a
+        site", "make me a page"). Jev scores intent as probabilities and is
+        cheaper + faster than a chat planner for the yes/no. Steps still
+        come from the light chat model only when Jev says multi-step.
+        """
         t0 = time.perf_counter()
         request = last_human_text(state)
-        plan = structured_invoke(
-            planner_llm,
-            Plan,
-            [SystemMessage(content=PLANNER_PROMPT), HumanMessage(content=request)],
-            fallback=Plan(needs_plan=False, steps=[]),
-        )
-        steps = clean_steps(plan.steps, s.max_plan_steps)
-        planned = bool(plan.needs_plan and steps)
-        trace = [timed(f"planner:{'planned' if planned else 'direct'}:{len(steps)}steps", t0)]
+        want_plan, conf, kind = jev_needs_plan(request)
+        steps: list[str] = []
+        if want_plan:
+            plan = structured_invoke(
+                planner_llm,
+                Plan,
+                [
+                    SystemMessage(content=PLANNER_PROMPT),
+                    HumanMessage(
+                        content=(
+                            f"The routing model marked this as multi-step "
+                            f"(kind={kind}, conf={conf:.2f}). "
+                            f"Write 2-5 concrete outcome steps for:\n{request}"
+                        )
+                    ),
+                ],
+                fallback=Plan(needs_plan=True, steps=["Complete the user's request end-to-end"]),
+            )
+            steps = clean_steps(plan.steps or ["Complete the user's request end-to-end"], s.max_plan_steps)
+        planned = bool(want_plan and steps)
+        trace = [
+            timed(
+                f"planner:{'planned' if planned else 'direct'}:"
+                f"jev={kind}@{conf:.2f}:{len(steps)}steps",
+                t0,
+            )
+        ]
         return {
             "plan": steps,
             "current_step": 0,
