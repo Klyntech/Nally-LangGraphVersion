@@ -179,7 +179,7 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
         if want_plan:
             # Builds: skip the slow light-LLM plan draft — one scaffold+customize step.
             # Measured: 4-step HTML/CSS/responsive/copy plans burned ~80s of rewrites.
-            if kind == "build":
+            if kind in ("build", "music"):
                 steps = clean_steps(
                     [
                         f"Scaffold (if applicable) and implement the requested deliverable "
@@ -316,6 +316,8 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
         seen_calls: set[str] = set()  # exact-duplicate guard (verify-loop killer)
         successful_writes = 0
         scaffold_ok = False
+        branding_nudged = False
+        branding_writes = 0  # file_io writes after scaffold
         for round_no in range(s.executor_tool_rounds + 1):
             response, guard_err = _invoke_guarded(llm_with_tools, messages)
             if response is None:
@@ -390,6 +392,8 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
                         "Successfully wrote" in out or "wrote" in out.lower()
                     ):
                         successful_writes += 1
+                        if scaffold_ok:
+                            branding_writes += 1
                 last_tool_outputs.append(out)
                 messages.append(ToolMessage(content=out[:4000], tool_call_id=call.get("id") or name))
             if dup_name:
@@ -418,14 +422,35 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
                     f"{dup_name} call. Tool outputs: " + " | ".join(last_tool_outputs[-3:])
                 )
                 break
-            # After scaffold + a couple of successful writes, stop polishing.
-            if not round_failed and scaffold_ok and successful_writes >= 1:
+            # Soft gap fix: after scaffold, force ONE branding pass (html/css),
+            # then stop — richer pages without multi-minute rewrite loops.
+            if not round_failed and scaffold_ok and branding_writes >= 2:
                 result_text = (
-                    "Scaffold and customization complete. "
-                    + " | ".join(last_tool_outputs[-4:])
+                    "Scaffold + branding complete (html/css customized). "
+                    + " | ".join(last_tool_outputs[-5:])
                 )
                 break
-            if not round_failed and successful_writes >= 3 and "scaffold" not in tools_used:
+            if not round_failed and scaffold_ok and branding_writes >= 1 and branding_nudged:
+                # One branding round already happened (even a single multi-write).
+                result_text = (
+                    "Scaffold + branding complete. "
+                    + " | ".join(last_tool_outputs[-5:])
+                )
+                break
+            if not round_failed and scaffold_ok and branding_writes == 0 and not branding_nudged:
+                branding_nudged = True
+                messages.append(
+                    HumanMessage(
+                        content=(
+                            "Scaffold succeeded. Do ONE branding pass now: rewrite "
+                            "index.html and styles.css for the user's brand (name, "
+                            "hero, three real features, contact email). Prefer parallel "
+                            "file_io writes. Then stop — no further polish."
+                        )
+                    )
+                )
+                continue
+            if not round_failed and successful_writes >= 3 and not scaffold_ok:
                 result_text = (
                     "Files written. " + " | ".join(last_tool_outputs[-4:])
                 )

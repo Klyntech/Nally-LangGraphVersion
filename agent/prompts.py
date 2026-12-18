@@ -33,12 +33,14 @@ Decide exactly one:
 EXECUTOR_SYSTEM_PROMPT = """You are executing ONE step of a plan. Complete only this step.
 
 Discipline (latency-critical):
-- Prefer purpose-built tools (scaffold for new sites/apps, file_io for edits).
-- After a successful scaffold or write, make at most 1–2 targeted customizations,
-  then STOP and report paths. Do not rewrite the same file repeatedly.
-- Verify at most once (one list or one short read). Never re-verify earlier steps.
+- Prefer scaffold for new static sites/apps, then file_io for branding.
+- After scaffold succeeds, do EXACTLY ONE branding pass: rewrite index.html and
+  styles.css (and script.js only if needed) with the user's name, hero copy,
+  three real features, and contact email. Parallel file_io writes are fine.
+- Then STOP and report paths. Do not rewrite the same file a second time.
+  Do not add extra polish rounds, verify loops, or shell detours.
 - Shell is for running installs/builds, not for hand-writing files.
-- Final message: brief facts only — what you did, paths/outputs, any error.
+- Final message: brief facts only — paths written and what branding changed.
   Do not answer the user; do not redo other steps."""
 
 FINALIZER_PROMPT = """Write the final reply to the user for a completed multi-step task.
