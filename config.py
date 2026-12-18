@@ -87,11 +87,11 @@ class Settings(BaseSettings):
 
     # Agent budgets (planner/executor graph) — bounds cost & latency
     agent_recursion_limit: int = 25
-    max_plan_steps: int = 8
+    max_plan_steps: int = 3
     max_replans: int = 3
     max_total_steps: int = 12
-    executor_tool_rounds: int = 6
-    direct_tool_rounds: int = 8
+    executor_tool_rounds: int = 4
+    direct_tool_rounds: int = 6
 
     # RAG (Chroma persist dir; shared with OpenNally's default layout)
     rag_persist_dir: str = "./rag_store"

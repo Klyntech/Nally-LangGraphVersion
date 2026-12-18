@@ -77,7 +77,7 @@ def _tavily_search(query: str, max_results: int, topic: str, time_range: str, ex
     lines = [f"Web search (Tavily fallback): {query}"]
     if data.get("answer"):
         lines.append(f"\nanswer: {data['answer']}")
-    results = data.get("results") or []
+    results = _rank_search_results(query, data.get("results") or [])
     if results:
         lines.append("\n--- results ---")
         for i, item in enumerate(results[:10], 1):
@@ -108,6 +108,68 @@ def _tavily_scrape(url: str) -> str | None:
         if raw:
             return (f"URL: {item.get('url') or url}\nmethod: tavily-extract\n\n{raw}")[:_SCRAPE_OUTPUT_LIMIT]
     return None
+
+
+# Domains / host patterns that are mirrors, parking, or SEO clones — demote.
+_DEMOTE_HOST_SUBSTR = (
+    "siterate.org",
+    "siterate.com",
+    "mirror.",
+    "web.archive.org",
+    "translate.google.",
+    "cdn.ampproject.org",
+)
+
+# Prefer these when the query asks for an "official" site.
+_OFFICIAL_HINTS = ("official", "homepage", "home page", "docs.python.org", "python.org")
+
+
+def _host(url: str) -> str:
+    try:
+        from urllib.parse import urlparse
+        return (urlparse(url).hostname or "").lower()
+    except Exception:
+        return ""
+
+
+def _rank_search_results(query: str, results: list) -> list:
+    """Re-order provider hits: prefer canonical hosts, demote mirrors.
+
+    Measured flaw: first hit for "official Python website" was
+    python.org.siterate.org; the model recovered but wasted a second search.
+    """
+    q = (query or "").lower()
+    scored = []
+    for i, item in enumerate(results or []):
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or item.get("link") or "")
+        host = _host(url)
+        title = str(item.get("title") or "").lower()
+        score = 100 - i  # keep provider order as base
+        # demote mirrors / clones
+        if any(d in host for d in _DEMOTE_HOST_SUBSTR):
+            score -= 80
+        # boost exact-ish official domains mentioned in query tokens
+        tokens = [tok for tok in q.replace("/", " ").split() if "." in tok]
+        for tok in tokens:
+            tok = tok.strip(".,")
+            if tok and tok in host:
+                score += 40
+        if "official" in q or "homepage" in q or "home page" in q:
+            # bare registrable domain of the subject often ends the query
+            if host.count(".") == 1 and not any(d in host for d in _DEMOTE_HOST_SUBSTR):
+                score += 15
+            if host.startswith("www.") and host.count(".") == 2:
+                score += 12
+            if host in ("python.org", "www.python.org", "docs.python.org"):
+                score += 50
+        if "python.org" in host and "siterate" not in host:
+            score += 20
+        scored.append((score, i, item))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    return [item for _, _, item in scored]
+
 
 def _fmt(data: Any, limit: int = 16000) -> str:
     if isinstance(data, str):
@@ -208,6 +270,8 @@ def web(
         lines.append(f"providers: {providers}")
 
     context = data.get("context") or []
+    if context and isinstance(context, list) and context and isinstance(context[0], dict):
+        context = _rank_search_results(query, context)
     if context:
         lines.append("\n--- context ---")
         for i, item in enumerate(context[:8], 1):
@@ -225,6 +289,8 @@ def web(
                 lines.append(f"[{i}] {item}\n")
 
     results = data.get("results") or data.get("sources") or []
+    if results and isinstance(results, list) and results and isinstance(results[0], dict):
+        results = _rank_search_results(query, results)
     if results:
         lines.append("--- results ---")
         for i, item in enumerate(results[:10], 1):

@@ -113,5 +113,17 @@ def needs_plan(user_message: str) -> tuple[bool, float, str]:
         conf = float((answers.get("needs_plan") or {}).get("confidence") or noul)
         return planned, conf, choice
     except Exception as e:
-        logger.warning("Jev needs_plan failed (%s); defaulting to direct", e)
-        return False, 0.0, "fallback"
+        logger.warning("Jev needs_plan failed (%s); using offline heuristic", e)
+        return _offline_needs_plan(user_message)
+
+
+def _offline_needs_plan(user_message: str) -> tuple[bool, float, str]:
+    """Keyword heuristic only when Jev is unreachable (tests / no key)."""
+    t = (user_message or "").lower()
+    if any(w in t for w in ("build", "scaffold", "create a", "make a", "website", "landing", "app for")):
+        return True, 0.6, "build"
+    if any(w in t for w in ("research", "compare", "look up", "search for")):
+        return True, 0.5, "research"
+    if any(w in t for w in ("remember", "save this", "store this", "note that")):
+        return False, 0.7, "memory"
+    return False, 0.5, "qa"

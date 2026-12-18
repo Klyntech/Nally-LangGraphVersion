@@ -112,6 +112,48 @@ def _invoke_guarded(llm_with_tools, messages):
             return None, f"{type(e2).__name__}: {e2}"
 
 
+def _file_snapshots_from_text(text: str, *, limit: int = 3, max_chars: int = 900) -> list[str]:
+    """Pull short file contents for paths mentioned in step results."""
+    import re
+    from agent.workspace import get_workspace, safe_path
+
+    paths: list[str] = []
+    for m in re.finditer(
+        r"(?:Successfully wrote \d+ characters to |Scaffolded '[^']+' into '|created )([\w./-]+\.(?:html|css|js|py|md|txt|json))",
+        text or "",
+        flags=re.I,
+    ):
+        paths.append(m.group(1).strip().strip("`'\" "))
+    for m in re.finditer(r"\b([\w-]+(?:/[\w.-]+)+\.(?:html|css|js|py|md))\b", text or ""):
+        paths.append(m.group(1))
+    seen: set[str] = set()
+    out: list[str] = []
+    ws = get_workspace()
+    for rel in paths:
+        if rel in seen:
+            continue
+        seen.add(rel)
+        try:
+            target = safe_path(rel)
+            if target.is_file():
+                body = target.read_text(encoding="utf-8", errors="replace")
+                out.append(f"--- {rel} ---\n{body[:max_chars]}")
+        except Exception:
+            continue
+        if len(out) >= limit:
+            break
+    if not out and ("html" in (text or "").lower() or "scaffold" in (text or "").lower()):
+        try:
+            htmls = sorted(ws.rglob("*.html"), key=lambda p: p.stat().st_mtime, reverse=True)
+            for hp in htmls[:limit]:
+                rel = str(hp.relative_to(ws))
+                body = hp.read_text(encoding="utf-8", errors="replace")
+                out.append(f"--- {rel} ---\n{body[:max_chars]}")
+        except Exception:
+            pass
+    return out
+
+
 def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
     s = get_settings()
     if llm is None:
@@ -135,22 +177,33 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
         want_plan, conf, kind = jev_needs_plan(request)
         steps: list[str] = []
         if want_plan:
-            plan = structured_invoke(
-                planner_llm,
-                Plan,
-                [
-                    SystemMessage(content=PLANNER_PROMPT),
-                    HumanMessage(
-                        content=(
-                            f"The routing model marked this as multi-step "
-                            f"(kind={kind}, conf={conf:.2f}). "
-                            f"Write 2-5 concrete outcome steps for:\n{request}"
-                        )
-                    ),
-                ],
-                fallback=Plan(needs_plan=True, steps=["Complete the user's request end-to-end"]),
-            )
-            steps = clean_steps(plan.steps or ["Complete the user's request end-to-end"], s.max_plan_steps)
+            # Builds: skip the slow light-LLM plan draft — one scaffold+customize step.
+            # Measured: 4-step HTML/CSS/responsive/copy plans burned ~80s of rewrites.
+            if kind == "build":
+                steps = clean_steps(
+                    [
+                        f"Scaffold (if applicable) and implement the requested deliverable "
+                        f"end-to-end in one go: {request}"
+                    ],
+                    s.max_plan_steps,
+                )
+            else:
+                plan = structured_invoke(
+                    planner_llm,
+                    Plan,
+                    [
+                        SystemMessage(content=PLANNER_PROMPT),
+                        HumanMessage(
+                            content=(
+                                f"The routing model marked this as multi-step "
+                                f"(kind={kind}, conf={conf:.2f}). "
+                                f"Write 1-2 concrete outcome steps for:\n{request}"
+                            )
+                        ),
+                    ],
+                    fallback=Plan(needs_plan=True, steps=["Complete the user's request end-to-end"]),
+                )
+                steps = clean_steps(plan.steps or ["Complete the user's request end-to-end"], s.max_plan_steps)
         planned = bool(want_plan and steps)
         trace = [
             timed(
@@ -261,6 +314,8 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
         failed = False
         consec_fails = 0
         seen_calls: set[str] = set()  # exact-duplicate guard (verify-loop killer)
+        successful_writes = 0
+        scaffold_ok = False
         for round_no in range(s.executor_tool_rounds + 1):
             response, guard_err = _invoke_guarded(llm_with_tools, messages)
             if response is None:
@@ -328,6 +383,13 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
                         out = f"tool error: {type(e).__name__}: {e}"
                 if _looks_failed(out):
                     round_failed = True
+                else:
+                    if name == "scaffold" and "Scaffolded" in out:
+                        scaffold_ok = True
+                    if name == "file_io" and (
+                        "Successfully wrote" in out or "wrote" in out.lower()
+                    ):
+                        successful_writes += 1
                 last_tool_outputs.append(out)
                 messages.append(ToolMessage(content=out[:4000], tool_call_id=call.get("id") or name))
             if dup_name:
@@ -354,6 +416,18 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
                 result_text = result_text or (
                     f"Step actions completed; stopped before repeating identical "
                     f"{dup_name} call. Tool outputs: " + " | ".join(last_tool_outputs[-3:])
+                )
+                break
+            # After scaffold + a couple of successful writes, stop polishing.
+            if not round_failed and scaffold_ok and successful_writes >= 1:
+                result_text = (
+                    "Scaffold and customization complete. "
+                    + " | ".join(last_tool_outputs[-4:])
+                )
+                break
+            if not round_failed and successful_writes >= 3 and "scaffold" not in tools_used:
+                result_text = (
+                    "Files written. " + " | ".join(last_tool_outputs[-4:])
                 )
                 break
             # Last round wins: recovering inside the step clears the flag.
@@ -437,11 +511,18 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
         past = list(state.get("past_steps") or [])
         request = last_human_text(state)
         results = "\n".join(f"Step {i + 1} ({p}): {r}" for i, (p, r) in enumerate(past)) or "(no steps ran)"
+        # Ground the finalizer: if step text mentions workspace files, attach short snapshots
+        snapshots = _file_snapshots_from_text(results, limit=3, max_chars=900)
+        snap_block = ""
+        if snapshots:
+            snap_block = "\n\nFILE SNAPSHOTS (authoritative):\n" + "\n".join(snapshots)
         try:
             resp = llm.invoke(
                 [
                     SystemMessage(content=FINALIZER_PROMPT),
-                    HumanMessage(content=f"Request: {request}\n\nStep results:\n{results}"),
+                    HumanMessage(
+                        content=f"Request: {request}\n\nStep results:\n{results}{snap_block}"
+                    ),
                 ]
             )
             text = str(resp.content or "").strip()
@@ -450,6 +531,8 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
             text = ""
         if not text:  # deterministic fallback: never swallow results
             lines = "\n".join(f"- {p}: {r[:300]}" for p, r in past) or "- (nothing completed)"
+            if snapshots:
+                lines += "\n" + "\n".join(snapshots)
             text = f"Completed task: {request}\n\n{lines}"
         trace = list(state.get("trace") or []) + [timed("finalizer", t0)]
         return {"messages": [AIMessage(content=text)], "trace": trace}
