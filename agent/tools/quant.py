@@ -15,11 +15,14 @@ def quant(
     action: Literal[
         "help",
         "strategies",
+        "rules",
         "data",
         "research",
         "formulate",
         "backtest",
         "pipeline",
+        "walkforward",
+        "grade",
     ] = "help",
     symbol: str = "SPY",
     strategy: str = "sma_cross",
@@ -46,7 +49,7 @@ def quant(
     Strategies: sma_cross, ema_cross, mean_reversion_rsi, breakout_donchian, momentum_roc
 
     Args:
-        action: help|strategies|data|research|formulate|backtest|pipeline
+        action: help|strategies|rules|data|research|formulate|backtest|pipeline|walkforward|grade
         symbol: ticker e.g. SPY, AAPL, BTC-USD
         strategy: template id
         period: yfinance period (1y, 2y, 5y, max) if start empty
