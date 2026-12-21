@@ -5,7 +5,8 @@ from .rag import rag
 from .shell import shell
 from .scaffold import scaffold
 from .music import music
+from .quant import quant
 
-TOOLS = [file_io, web, browse, rag, shell, scaffold, music]
+TOOLS = [file_io, web, browse, rag, shell, scaffold, music, quant]
 
-__all__ = ["TOOLS", "file_io", "web", "browse", "rag", "shell", "scaffold", "music"]
+__all__ = ["TOOLS", "file_io", "web", "browse", "rag", "shell", "scaffold", "music", "quant"]

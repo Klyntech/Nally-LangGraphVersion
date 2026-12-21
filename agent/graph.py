@@ -179,7 +179,7 @@ def build_agent_graph(checkpointer=None, *, llm=None, planner_llm=None):
         if want_plan:
             # Builds: skip the slow light-LLM plan draft — one scaffold+customize step.
             # Measured: 4-step HTML/CSS/responsive/copy plans burned ~80s of rewrites.
-            if kind in ("build", "music"):
+            if kind in ("build", "music", "quant"):
                 steps = clean_steps(
                     [
                         f"Scaffold (if applicable) and implement the requested deliverable "

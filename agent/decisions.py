@@ -82,7 +82,7 @@ def needs_plan(user_message: str) -> tuple[bool, float, str]:
             "criteria": {
                 "true": (
                     "Build, create, scaffold, implement, design a page/app, "
-                    "multi-file work, music/beat production, research then write, several dependent steps"
+                    "multi-file work, music/beat production, quant/backtest workflow, research then write, several dependent steps"
                 ),
                 "false": (
                     "Simple question, math, one fact lookup, remember one note, "
@@ -96,6 +96,7 @@ def needs_plan(user_message: str) -> tuple[bool, float, str]:
             "criteria": {
                 "build": "Create or edit a website, app, project, or multiple files",
                 "music": "Make a beat, loop, instrumental, Afrobeats or amapiano groove, MIDI or song production",
+                "quant": "Trading strategy, backtest, market data, quant research, portfolio or alpha idea",
                 "research": "Look up or compare information from the web or docs",
                 "memory": "Save or recall a fact in private knowledge",
                 "qa": "Answer a question or chat with little or no tools",
@@ -110,7 +111,7 @@ def needs_plan(user_message: str) -> tuple[bool, float, str]:
         choice = str((answers.get("task_kind") or {}).get("choice") or "other")
         # Threshold: act on plan when Jev is fairly sure it is multi-step.
         # Builds force plan even if noul is mid (common for short build asks).
-        planned = noul >= 0.55 or (choice in ("build", "music") and noul >= 0.35)
+        planned = noul >= 0.55 or (choice in ("build", "music", "quant") and noul >= 0.35)
         conf = float((answers.get("needs_plan") or {}).get("confidence") or noul)
         return planned, conf, choice
     except Exception as e:
@@ -121,6 +122,8 @@ def needs_plan(user_message: str) -> tuple[bool, float, str]:
 def _offline_needs_plan(user_message: str) -> tuple[bool, float, str]:
     """Keyword heuristic only when Jev is unreachable (tests / no key)."""
     t = (user_message or "").lower()
+    if any(w in t for w in ("backtest", "trading strategy", "quant", "sma cross", "market data", "sharpe", "drawdown", "ohlcv")):
+        return True, 0.75, "quant"
     if any(w in t for w in ("beat", "afrobeats", "afrobeat", "amapiano", "drum pattern", "instrumental", "log drum", "make a loop")):
         return True, 0.7, "music"
     if any(w in t for w in ("build", "scaffold", "create a", "make a", "website", "landing", "app for")):
